@@ -38,10 +38,28 @@ export class ContentService {
     const rows = await this.prisma.meuredPost.findMany({
       take,
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+      where: { status: 'PUBLISHED' },
       orderBy: { createdAt: 'desc' },
+      include: {
+        _count: { select: { comments: { where: { status: 'PUBLISHED' } } } },
+      },
     });
+    const ids = rows.map((row) => row.id);
+    const votes = ids.length
+      ? await this.prisma.meuredVote.groupBy({
+          by: ['targetId'],
+          where: { targetType: 'POST', targetId: { in: ids } },
+          _sum: { value: true },
+        })
+      : [];
+    const voteById = new Map(votes.map((vote) => [vote.targetId, vote._sum.value ?? 0]));
+    const items = rows.map(({ _count, ...post }) => ({
+      ...post,
+      commentCount: _count.comments,
+      voteCount: voteById.get(post.id) ?? 0,
+    }));
     const nextCursor = rows.length === take ? rows[rows.length - 1]?.id ?? null : null;
-    return { items: rows, nextCursor };
+    return { items, nextCursor };
   }
 
   async getPost(_context: MeuredContext, id: string) {
