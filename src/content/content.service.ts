@@ -33,39 +33,66 @@ export class ContentService {
     }));
   }
 
-  async listPosts(_context: MeuredContext, params: { take: number; cursor?: string }) {
-    const { take, cursor } = params;
+  private async publishedPosts(context: MeuredContext, params: {
+    take: number;
+    id?: string;
+    cursor?: string;
+    categoryId?: string;
+    saved?: boolean;
+    authorAuthUserId?: string;
+    query?: string;
+  }) {
+    const { take, cursor, categoryId, saved, id } = params;
     const rows = await this.prisma.meuredPost.findMany({
-      take,
+      take: take + 1,
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
-      where: { status: 'PUBLISHED' },
-      orderBy: { createdAt: 'desc' },
+      where: {
+        id, status: 'PUBLISHED', categoryId, authorAuthUserId: params.authorAuthUserId,
+        title: params.query ? { contains: params.query.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' } : undefined,
+        ...(saved ? { bookmarks: { some: { authUserId: context.authUserId } } } : {}),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: {
-        _count: { select: { comments: { where: { status: 'PUBLISHED' } } } },
+        _count: { select: {
+          comments: { where: { status: 'PUBLISHED' } },
+          bookmarks: { where: { authUserId: context.authUserId } },
+        } },
       },
     });
-    const ids = rows.map((row) => row.id);
-    const votes = ids.length
-      ? await this.prisma.meuredVote.groupBy({
-          by: ['targetId'],
-          where: { targetType: 'POST', targetId: { in: ids } },
-          _sum: { value: true },
-        })
-      : [];
-    const voteById = new Map(votes.map((vote) => [vote.targetId, vote._sum.value ?? 0]));
-    const items = rows.map(({ _count, ...post }) => ({
+    if (!rows.length) return { items: [], nextCursor: null };
+    const page = rows.slice(0, take);
+    const ids = page.map((post) => post.id);
+    const [votes, myVotes] = await Promise.all([
+      this.prisma.meuredVote.groupBy({
+        by: ['targetId'],
+        where: { targetType: 'POST', targetId: { in: ids } },
+        _sum: { value: true },
+      }),
+      this.prisma.meuredVote.findMany({
+        where: { targetType: 'POST', targetId: { in: ids }, authUserId: context.authUserId },
+        select: { targetId: true, value: true },
+      }),
+    ]);
+    const totals = new Map(votes.map((vote) => [vote.targetId, vote._sum.value ?? 0]));
+    const mine = new Map(myVotes.map((vote) => [vote.targetId, vote.value]));
+    const items = page.map(({ _count, ...post }) => ({
       ...post,
       commentCount: _count.comments,
-      voteCount: voteById.get(post.id) ?? 0,
+      bookmarked: _count.bookmarks > 0,
+      voteCount: totals.get(post.id) ?? 0,
+      myVote: mine.get(post.id) ?? 0,
     }));
-    const nextCursor = rows.length === take ? rows[rows.length - 1]?.id ?? null : null;
-    return { items, nextCursor };
+    return { items, nextCursor: rows.length > take ? page[page.length - 1].id : null };
   }
 
-  async getPost(_context: MeuredContext, id: string) {
-    const post = await this.prisma.meuredPost.findUnique({ where: { id } });
-    if (!post) throw new NotFoundException('Post no encontrado');
-    return post;
+  listPosts(context: MeuredContext, params: { take: number; cursor?: string; categoryId?: string; saved?: boolean; authorAuthUserId?: string; query?: string }) {
+    return this.publishedPosts(context, params);
+  }
+
+  async getPost(context: MeuredContext, id: string) {
+    const { items } = await this.publishedPosts(context, { take: 1, id });
+    if (!items.length) throw new NotFoundException('Publicación no disponible');
+    return items[0];
   }
 
   async createPost(context: MeuredContext, dto: CreatePostDto) {
@@ -122,15 +149,16 @@ export class ContentService {
     return { ok: true };
   }
 
-  async listComments(_context: MeuredContext, postId: string, params: { take: number }) {
-    const postExists = await this.prisma.meuredPost.findUnique({ where: { id: postId }, select: { id: true } });
+  async listComments(_context: MeuredContext, postId: string, params: { take: number; cursor?: string }) {
+    const postExists = await this.prisma.meuredPost.findUnique({ where: { id: postId, status: 'PUBLISHED' }, select: { id: true } });
     if (!postExists) throw new NotFoundException('Post no encontrado');
     const items = await this.prisma.meuredComment.findMany({
       where: { postId, status: 'PUBLISHED' },
-      orderBy: { createdAt: 'asc' },
-      take: params.take,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      ...(params.cursor ? { skip: 1, cursor: { id: params.cursor } } : {}),
+      take: params.take + 1,
     });
-    return { items };
+    return { items: items.slice(0, params.take), nextCursor: items.length > params.take ? items[params.take - 1].id : null };
   }
 
   async createComment(context: MeuredContext, postId: string, dto: CreateCommentDto) {
@@ -190,14 +218,14 @@ export class ContentService {
 
   listMyBookmarks(context: MeuredContext) {
     return this.prisma.meuredPostBookmark.findMany({
-      where: { authUserId: context.authUserId },
+      where: { authUserId: context.authUserId, post: { status: 'PUBLISHED' } },
       orderBy: { createdAt: 'desc' },
       take: 200,
     });
   }
 
   async bookmarkPost(context: MeuredContext, postId: string) {
-    const post = await this.prisma.meuredPost.findUnique({ where: { id: postId }, select: { id: true } });
+    const post = await this.prisma.meuredPost.findUnique({ where: { id: postId, status: 'PUBLISHED' }, select: { id: true } });
     if (!post) throw new NotFoundException('Post no encontrado');
     const bookmark = await this.prisma.meuredPostBookmark.upsert({
       where: { authUserId_postId: { authUserId: context.authUserId, postId } },

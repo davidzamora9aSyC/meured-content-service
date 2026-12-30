@@ -12,9 +12,10 @@ export class CommentsController {
     @Headers() headers: Record<string, string | undefined>,
     @Param('postId') postId: string,
     @Query('take') takeRaw?: string,
+    @Query('cursor') cursor?: string,
   ) {
     const take = Math.max(1, Math.min(parseInt(takeRaw ?? '50', 10) || 50, 200));
-    return this.contentService.listComments(this.context(headers), postId, { take });
+    return this.contentService.listComments(this.context(headers), postId, { take, cursor });
   }
 
   @Post()

@@ -24,9 +24,13 @@ export class PostsController {
     @Headers() headers: Record<string, string | undefined>,
     @Query('take') takeRaw?: string,
     @Query('cursor') cursor?: string,
+    @Query('categoryId') categoryId?: string,
+    @Query('query') query?: string,
+    @Query('saved') saved?: string,
+    @Query('authorAuthUserId') authorAuthUserId?: string,
   ) {
     const take = Math.max(1, Math.min(parseInt(takeRaw ?? '20', 10) || 20, 50));
-    return this.contentService.listPosts(this.context(headers), { take, cursor });
+    return this.contentService.listPosts(this.context(headers), { take, cursor, categoryId, authorAuthUserId, query: typeof query === 'string' ? query.trim().slice(0, 100) : undefined, saved: saved === 'true' });
   }
 
   @Get(':id')
